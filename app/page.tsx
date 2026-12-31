@@ -346,10 +346,12 @@ const handleLogout = async () => {
                 setUsernameError("");
                 setShowUsernameModal(true);
               }}
-              className="hidden items-center gap-2 rounded-full bg-white px-4 py-2 text-xs text-[#AD7898] shadow-sm hover:bg-[#F8F0F4] sm:flex"
+              className="flex max-w-[130px] items-center gap-1 rounded-full bg-white px-3 py-2 text-xs text-[#AD7898] shadow-sm hover:bg-[#F8F0F4] sm:max-w-none sm:gap-2 sm:px-4"
             >
-              {username || "ユーザー名"}
-              <Pencil size={13} />
+              <span className="truncate">
+                {username || "ユーザー名"}
+              </span>
+              <Pencil size={13} className="shrink-0" />
             </button>
 
             <div className="hidden md:block">
