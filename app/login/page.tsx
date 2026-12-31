@@ -21,10 +21,12 @@ export default function LoginPage() {
     setLoading(true);
     setMessage("");
 
+    const identifier = email.trim();
+
     try {
       if (isSignUp) {
         const { data, error } = await supabase.auth.signUp({
-          email,
+          email: identifier,
           password,
           options: {
             emailRedirectTo: `${window.location.origin}/auth/callback`,
@@ -42,12 +44,35 @@ export default function LoginPage() {
           );
         }
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
+        if (identifier.includes("@")) {
+          // メールアドレスでログイン
+          const { error } = await supabase.auth.signInWithPassword({
+            email: identifier,
+            password,
+          });
 
-        if (error) throw error;
+          if (error) throw error;
+        } else {
+          // ユーザー名でログイン
+          const response = await fetch("/api/auth/username-login", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              username: identifier,
+              password,
+            }),
+          });
+
+          const result = await response.json();
+
+          if (!response.ok) {
+            throw new Error(
+              result.error || "ログインに失敗しました。"
+            );
+          }
+        }
 
         router.replace("/");
         router.refresh();
@@ -95,17 +120,24 @@ export default function LoginPage() {
 
           <div>
             <label className="mb-2 block text-sm font-medium">
-              メールアドレス
+              {isSignUp
+                ? "メールアドレス"
+                : "メールアドレス / ユーザー名"}
             </label>
+
             <div className="flex items-center gap-3 rounded-xl border border-[#EEE7EA] px-4">
               <Mail size={18} className="text-[#B99BAD]" />
               <input
-                type="email"
+                type={isSignUp ? "email" : "text"}
                 required
-                autoComplete="email"
+                autoComplete={isSignUp ? "email" : "username"}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="example@email.com"
+                placeholder={
+                  isSignUp
+                    ? "example@email.com"
+                    : "メールアドレスまたはユーザー名"
+                }
                 className="w-full bg-transparent py-3 text-sm outline-none"
               />
             </div>
@@ -115,6 +147,7 @@ export default function LoginPage() {
             <label className="mb-2 block text-sm font-medium">
               パスワード
             </label>
+
             <div className="flex items-center gap-3 rounded-xl border border-[#EEE7EA] px-4">
               <Lock size={18} className="text-[#B99BAD]" />
               <input
@@ -131,7 +164,10 @@ export default function LoginPage() {
           </div>
 
           {message && (
-            <p role="status" className="rounded-xl bg-[#F8F0F4] p-3 text-sm leading-6 text-[#A16F8D]">
+            <p
+              role="status"
+              className="rounded-xl bg-[#F8F0F4] p-3 text-sm leading-6 text-[#A16F8D]"
+            >
               {message}
             </p>
           )}
@@ -158,6 +194,8 @@ export default function LoginPage() {
           onClick={() => {
             setIsSignUp(!isSignUp);
             setMessage("");
+            setEmail("");
+            setPassword("");
           }}
           className="w-full text-center text-sm text-[#AD7898] hover:underline"
         >

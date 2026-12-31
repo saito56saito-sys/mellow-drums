@@ -17,8 +17,13 @@ import {
   X,
   Sparkles,
   ChevronRight,
+  Pencil
 } from "lucide-react";
-
+import Metronome from "@/components/Metronome";
+import MySongs from "@/components/MySongs";
+import PracticeLogs from "@/components/PracticeLogs";
+import Setlists from "@/components/Setlists";
+import LivePreparation from "@/components/LivePreparation";
 
 const navigation = [
   { id: "home", label: "ホーム", icon: Music2 },
@@ -85,6 +90,15 @@ const router = useRouter();
 
 const [checkingAuth, setCheckingAuth] = useState(true);
 const [userEmail, setUserEmail] = useState("");
+const [songCount, setSongCount] = useState<number | null>(null);
+const [practiceMinutes, setPracticeMinutes] = useState<number | null>(null);
+const [userId, setUserId] = useState("");
+const [username, setUsername] = useState("");
+const [usernameInput, setUsernameInput] = useState("");
+const [showUsernameModal, setShowUsernameModal] = useState(false);
+const [usernameModalMode, setUsernameModalMode] = useState<"register" | "edit">("register");
+const [usernameError, setUsernameError] = useState("");
+const [savingUsername, setSavingUsername] = useState(false);
 
 useEffect(() => {
   let mounted = true;
@@ -114,6 +128,7 @@ useEffect(() => {
       router.replace("/login");
     } else {
       setUserEmail(session.user.email ?? "");
+      setUserId(session.user.id);
       setCheckingAuth(false);
     }
   });
@@ -124,6 +139,34 @@ useEffect(() => {
   };
 }, [router, supabase]);
 
+useEffect(() => {
+  if (!userId) return;
+
+  const loadProfile = async () => {
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("username")
+      .eq("id", userId)
+      .maybeSingle();
+
+    if (error) {
+      console.error("プロフィール取得エラー:", error);
+      return;
+    }
+
+    const savedUsername = data?.username ?? "";
+
+    setUsername(savedUsername);
+
+    if (!savedUsername) {
+      setUsernameModalMode("register");
+      setUsernameInput("");
+      setShowUsernameModal(true);
+    }
+  };
+
+  void loadProfile();
+}, [userId, supabase]);
 // if (checkingAuth) {
 //   return (
 //     <div className="flex min-h-screen items-center justify-center bg-[#FBF9F8] text-[#B47D9F]">
@@ -131,7 +174,85 @@ useEffect(() => {
 //     </div>
 //   );
 // }
+/* ホーム画面表示*/
+useEffect(() => {
+  if (!userEmail || active !== "home") return;
 
+  const loadHomeStats = async () => {
+    // 登録曲数
+    const { count, error: songError } = await supabase
+      .from("songs")
+      .select("id", { count: "exact", head: true })
+      .is("deleted_at", null);
+
+    if (songError) {
+      console.error("曲数の取得に失敗しました:", songError);
+    } else {
+      setSongCount(count ?? 0);
+    }
+
+    // 累計練習時間
+    const { data, error: practiceError } = await supabase
+      .from("practice_logs")
+      .select("duration_minutes");
+
+    if (practiceError) {
+      console.error("練習時間の取得に失敗しました:", practiceError);
+    } else {
+      const total = (data ?? []).reduce(
+        (sum, log) => sum + (Number(log.duration_minutes) || 0),
+        0
+      );
+
+      setPracticeMinutes(total);
+    }
+  };
+
+  void loadHomeStats();
+}, [active, userEmail, supabase]);
+
+//ユーザー名変更
+const handleSaveUsername = async () => {
+  const trimmed = usernameInput.trim();
+
+  if (!/^[a-zA-Z0-9_]{3,20}$/.test(trimmed)) {
+    setUsernameError(
+      "ユーザー名は半角英数字と _ を使った3〜20文字にしてください。"
+    );
+    return;
+  }
+
+  setSavingUsername(true);
+  setUsernameError("");
+
+  const { error } = await supabase
+    .from("profiles")
+    .upsert(
+      {
+        id: userId,
+        username: trimmed,
+      },
+      { onConflict: "id" }
+    );
+
+  if (error) {
+    if (error.code === "23505") {
+      setUsernameError("このユーザー名はすでに使われています。");
+    } else {
+      setUsernameError("保存に失敗しました。もう一度お試しください。");
+      console.error(error);
+    }
+
+    setSavingUsername(false);
+    return;
+  }
+
+  setUsername(trimmed);
+  setShowUsernameModal(false);
+  setSavingUsername(false);
+};
+
+/* ログアウト認証*/
 const handleLogout = async () => {
   const { error } = await supabase.auth.signOut();
 
@@ -218,9 +339,18 @@ const handleLogout = async () => {
               ログアウト
             </button>
 
-            <span className="hidden text-xs text-[#AE9DA7] sm:block">
-              {userEmail}
-            </span>
+            <button
+              onClick={() => {
+                setUsernameModalMode("edit");
+                setUsernameInput(username);
+                setUsernameError("");
+                setShowUsernameModal(true);
+              }}
+              className="hidden items-center gap-2 rounded-full bg-white px-4 py-2 text-xs text-[#AD7898] shadow-sm hover:bg-[#F8F0F4] sm:flex"
+            >
+              {username || "ユーザー名"}
+              <Pencil size={13} />
+            </button>
 
             <div className="hidden md:block">
               <p className="text-xs tracking-widest text-[#B19FAA]">
@@ -310,7 +440,11 @@ const handleLogout = async () => {
 
                 <div className="rounded-2xl border border-[#F0E9EC] bg-white p-5">
                   <Clock3 size={19} className="mb-4 text-[#C38BAF]" />
-                  <p className="text-2xl font-semibold">--</p>
+                  <p className="text-2xl font-semibold">
+                    {practiceMinutes === null
+                      ? "--"
+                      : `${Math.floor(practiceMinutes / 60)}時間${practiceMinutes % 60}分`}
+                  </p>
                   <p className="mt-1 text-xs text-[#AE9DA7]">
                     練習時間
                   </p>
@@ -318,7 +452,9 @@ const handleLogout = async () => {
 
                 <div className="rounded-2xl border border-[#F0E9EC] bg-white p-5">
                   <Music2 size={19} className="mb-4 text-[#9384C5]" />
-                  <p className="text-2xl font-semibold">--</p>
+                  <p className="text-2xl font-semibold">
+                    {songCount === null ? "--" : songCount}
+                  </p>
                   <p className="mt-1 text-xs text-[#AE9DA7]">
                     登録曲数
                   </p>
@@ -391,6 +527,20 @@ const handleLogout = async () => {
                 音楽への愛を込めて ♡
               </div>
             </>
+          /* メトロノームページに遷移*/
+          ) : active === "metronome" ? (
+            <Metronome />
+          /* セットリストページに遷移*/
+          ) : active === "songs" ? (
+            <MySongs />
+          /* 練習時間ページに遷移*/
+          ) : active === "practice" ? (
+            <PracticeLogs />
+          /* セットリストページに遷移*/
+          ) : active === "setlist" ? (
+            <Setlists />
+          ) : active === "live" ? (
+            <LivePreparation />
           ) : (
             /* 各機能の仮画面 */
             <div className="flex min-h-[55vh] flex-col items-center justify-center rounded-[28px] border border-[#F0E9EC] bg-white p-8 text-center">
@@ -427,6 +577,76 @@ const handleLogout = async () => {
 
         </section>
       </div>
+
+      {showUsernameModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#51434D]/40 px-5 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-[28px] bg-white p-7 shadow-xl">
+
+            <div className="mb-5 text-center">
+              <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F5EAF0]">
+                <Heart size={25} className="text-[#C38BAF]" />
+              </div>
+
+              <h2 className="text-xl font-semibold">
+                {usernameModalMode === "register"
+                  ? "はじめまして ♡"
+                  : "ユーザー名の変更"}
+              </h2>
+
+              <p className="mt-2 text-sm leading-6 text-[#A898A1]">
+                {usernameModalMode === "register"
+                  ? "あなたのユーザー名を決めてね。"
+                  : "新しいユーザー名を入力してね。"}
+              </p>
+            </div>
+
+            <label className="mb-2 block text-sm font-medium">
+              ユーザー名
+            </label>
+
+            <input
+              type="text"
+              value={usernameInput}
+              onChange={(e) => setUsernameInput(e.target.value)}
+              maxLength={20}
+              placeholder="例：sakura_drums"
+              className="w-full rounded-xl border border-[#EEE7EA] px-4 py-3 text-sm outline-none focus:border-[#C38BAF]"
+            />
+
+            <p className="mt-2 text-xs text-[#B19FAA]">
+              半角英数字と _ が使えます（3〜20文字）
+            </p>
+
+            {usernameError && (
+              <p className="mt-3 rounded-xl bg-[#F8F0F4] p-3 text-xs leading-5 text-[#A16F8D]">
+                {usernameError}
+              </p>
+            )}
+
+            <button
+              onClick={handleSaveUsername}
+              disabled={savingUsername}
+              className="mt-6 w-full rounded-xl bg-[#C38BAF] py-3.5 text-sm font-semibold text-white transition hover:bg-[#AE7799] disabled:opacity-50"
+            >
+              {savingUsername
+                ? "保存中..."
+                : usernameModalMode === "register"
+                  ? "ユーザー名を登録する"
+                  : "変更を保存する"}
+            </button>
+
+            {usernameModalMode === "edit" && (
+              <button
+                onClick={() => setShowUsernameModal(false)}
+                className="mt-3 w-full py-2 text-sm text-[#A898A1] hover:underline"
+              >
+                キャンセル
+              </button>
+            )}
+
+          </div>
+        </div>
+      )}
 
       {/* スマホ用ボトムナビゲーション */}
       <nav className="fixed bottom-0 left-0 right-0 z-20 border-t border-[#EEE7EA] bg-white/95 px-2 pb-[env(safe-area-inset-bottom)] pt-2 backdrop-blur md:hidden">
