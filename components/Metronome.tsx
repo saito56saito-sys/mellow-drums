@@ -1,7 +1,6 @@
-
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Play, Square, Minus, Plus } from "lucide-react";
 
 export default function Metronome() {
@@ -17,13 +16,40 @@ export default function Metronome() {
   const bpmRef = useRef(bpm);
   const beatsRef = useRef(beatsPerBar);
   const visualTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const isPlayingRef = useRef(false);
+  const startingRef = useRef(false);
 
   bpmRef.current = bpm;
   beatsRef.current = beatsPerBar;
 
-  function playClick(time: number, isAccent: boolean) {
+  // AudioContextを取得・再利用
+  const getAudioContext = useCallback(() => {
+    if (audioRef.current && audioRef.current.state !== "closed") {
+      return audioRef.current;
+    }
+
+    const AudioContextClass =
+      window.AudioContext ||
+      (
+        window as Window & {
+          webkitAudioContext?: typeof AudioContext;
+        }
+      ).webkitAudioContext;
+
+    if (!AudioContextClass) {
+      throw new Error("このブラウザは音声再生に対応していません。");
+    }
+
+    const audio = new AudioContextClass();
+    audioRef.current = audio;
+
+    return audio;
+  }, []);
+
+  // クリック音を生成
+  const playClick = useCallback((time: number, isAccent: boolean) => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || audio.state !== "running") return;
 
     const oscillator = audio.createOscillator();
     const gain = audio.createGain();
@@ -39,9 +65,15 @@ export default function Metronome() {
 
     oscillator.start(time);
     oscillator.stop(time + 0.05);
-  }
 
-  function scheduleNote(time: number, beat: number) {
+    oscillator.onended = () => {
+      oscillator.disconnect();
+      gain.disconnect();
+    };
+  }, []);
+
+  // 拍を予約
+  const scheduleNote = useCallback((time: number, beat: number) => {
     playClick(time, beat === 0);
 
     const audio = audioRef.current;
@@ -51,50 +83,87 @@ export default function Metronome() {
 
     const timer = setTimeout(() => {
       setActiveBeat(beat);
+
       visualTimersRef.current = visualTimersRef.current.filter(
         (item) => item !== timer
       );
     }, delay);
 
     visualTimersRef.current.push(timer);
-  }
+  }, [playClick]);
 
-  async function startMetronome() {
-    if (isPlaying) return;
+  // スケジューラー
+  const scheduler = useCallback(() => {
+    const audio = audioRef.current;
 
-    const AudioContextClass = window.AudioContext;
-    const audio = new AudioContextClass();
-    audioRef.current = audio;
+    if (!audio || audio.state !== "running" || !isPlayingRef.current) {
+      return;
+    }
 
-    await audio.resume();
+    // 少し先の音まで予約してタイミングのずれを防ぐ
+    while (nextNoteTimeRef.current < audio.currentTime + 0.1) {
+      const beat = beatRef.current;
 
-    beatRef.current = 0;
-    nextNoteTimeRef.current = audio.currentTime + 0.05;
-    setActiveBeat(-1);
-    setIsPlaying(true);
+      scheduleNote(nextNoteTimeRef.current, beat);
 
-    function scheduler() {
-      const currentAudio = audioRef.current;
-      if (!currentAudio) return;
+      nextNoteTimeRef.current += 60 / bpmRef.current;
+      beatRef.current = (beat + 1) % beatsRef.current;
+    }
+  }, [scheduleNote]);
 
-      while (
-        nextNoteTimeRef.current <
-        currentAudio.currentTime + 0.1
-      ) {
-        const beat = beatRef.current;
-
-        scheduleNote(nextNoteTimeRef.current, beat);
-
-        nextNoteTimeRef.current += 60 / bpmRef.current;
-        beatRef.current = (beat + 1) % beatsRef.current;
-      }
+  // スケジューラー開始
+  const startScheduler = useCallback(() => {
+    if (schedulerRef.current !== null) {
+      window.clearInterval(schedulerRef.current);
     }
 
     scheduler();
     schedulerRef.current = window.setInterval(scheduler, 25);
-  }
+  }, [scheduler]);
 
-  async function stopMetronome() {
+  // スタート
+  const startMetronome = async () => {
+    if (isPlayingRef.current || startingRef.current) return;
+
+    startingRef.current = true;
+
+    try {
+      const audio = getAudioContext();
+
+      // 必ずスタートボタンの操作中に音声を再開する
+      await audio.resume();
+
+      if (audio.state !== "running") {
+        throw new Error("音声エンジンを開始できませんでした。");
+      }
+
+      beatRef.current = 0;
+      nextNoteTimeRef.current = audio.currentTime + 0.05;
+
+      visualTimersRef.current.forEach(clearTimeout);
+      visualTimersRef.current = [];
+
+      setActiveBeat(-1);
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+
+      startScheduler();
+    } catch (error) {
+      console.error("Metronome start error:", error);
+
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+
+      alert("音声を開始できませんでした。音量やブラウザの設定を確認してください。");
+    } finally {
+      startingRef.current = false;
+    }
+  };
+
+  // ストップ
+  const stopMetronome = useCallback(() => {
+    isPlayingRef.current = false;
+
     if (schedulerRef.current !== null) {
       window.clearInterval(schedulerRef.current);
       schedulerRef.current = null;
@@ -103,32 +172,72 @@ export default function Metronome() {
     visualTimersRef.current.forEach(clearTimeout);
     visualTimersRef.current = [];
 
-    if (audioRef.current) {
-      await audioRef.current.close();
-      audioRef.current = null;
-    }
-
     setIsPlaying(false);
     setActiveBeat(-1);
-  }
+  }, []);
 
+  // バックグラウンドから戻ったときの音声状態を確認
+  useEffect(() => {
+    const handleVisibilityChange = async () => {
+      if (document.visibilityState !== "visible") return;
+
+      const audio = audioRef.current;
+
+      if (!audio || !isPlayingRef.current) return;
+
+      try {
+        if (audio.state === "suspended") {
+          await audio.resume();
+        }
+
+        if (audio.state === "running" && isPlayingRef.current) {
+          nextNoteTimeRef.current = audio.currentTime + 0.05;
+          startScheduler();
+        }
+      } catch (error) {
+        console.error("Audio resume error:", error);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      document.removeEventListener(
+        "visibilitychange",
+        handleVisibilityChange
+      );
+    };
+  }, [startScheduler]);
+
+  // 拍子変更
+  const changeBeats = (value: number) => {
+    setBeatsPerBar(value);
+    beatRef.current = 0;
+    setActiveBeat(-1);
+  };
+
+  // BPM変更
+  const changeBpm = (amount: number) => {
+    setBpm((current) => Math.min(240, Math.max(40, current + amount)));
+  };
+
+  // 終了処理
   useEffect(() => {
     return () => {
+      isPlayingRef.current = false;
+
       if (schedulerRef.current !== null) {
         window.clearInterval(schedulerRef.current);
       }
 
       visualTimersRef.current.forEach(clearTimeout);
 
-      if (audioRef.current) {
+      if (audioRef.current && audioRef.current.state !== "closed") {
         void audioRef.current.close();
+        audioRef.current = null;
       }
     };
   }, []);
-
-  function changeBpm(amount: number) {
-    setBpm((current) => Math.min(240, Math.max(40, current + amount)));
-  }
 
   return (
     <div className="mx-auto w-full max-w-xl rounded-3xl border border-pink-100 bg-white p-6 shadow-sm sm:p-8">
@@ -209,15 +318,12 @@ export default function Metronome() {
         <label className="mb-3 block text-center text-sm font-medium text-gray-500">
           拍子
         </label>
+
         <div className="flex justify-center gap-2">
           {[2, 3, 4, 5, 6, 7].map((value) => (
             <button
               key={value}
-              onClick={() => {
-                setBeatsPerBar(value);
-                beatRef.current = 0;
-                setActiveBeat(-1);
-              }}
+              onClick={() => changeBeats(value)}
               className={`h-10 w-10 rounded-xl text-sm font-semibold transition ${
                 beatsPerBar === value
                   ? "bg-pink-400 text-white shadow-sm"
@@ -228,6 +334,7 @@ export default function Metronome() {
             </button>
           ))}
         </div>
+
         <p className="mt-2 text-center text-xs text-gray-400">
           {beatsPerBar}/4 拍子
         </p>
